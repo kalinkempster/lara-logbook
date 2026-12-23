@@ -371,6 +371,7 @@ const newPassFields = () => [h('input', { type: 'text', name: 'username', autoco
   h('label', { for: 'np2' }, 'Repeat it'), h('input', { id: 'np2', type: 'password', autocomplete: 'new-password', required: true }),
   h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'nps', onchange: e => { for (const i of e.target.form.querySelectorAll('#np1, #np2')) i.type = e.target.checked ? 'text' : 'password'; } }), h('span', {}, 'Show passphrase'))];
 function passHint(e) {
+  e.currentTarget.querySelector('.err').textContent = '';
   const f = e.currentTarget, a = f.querySelector('#np1').value, b = f.querySelector('#np2').value;
   f.querySelector('#npn').textContent = !a ? PASS_HINT : a.length < 14 ? `${a.length} of 14 characters so far.` : new Set(a).size < 6 ? 'Long enough, but too repetitive.' : b === a ? 'Long enough, and both match.' : 'Long enough.';
 }
