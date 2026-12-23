@@ -364,13 +364,19 @@ function exportCsv() {
   const url = URL.createObjectURL(new Blob(['\ufeff' + [['Procedure', ...LOG_FIELDS.map(f => f.label)], ...rows].map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' }));
   h('a', { href: url, download: `logbook-${today()}.csv` }).click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
+const PASS_HINT = 'At least 14 characters, counting spaces. Four unrelated words works well.';
 const newPassFields = () => [h('input', { type: 'text', name: 'username', autocomplete: 'username', value: 'lara', hidden: true }),
   h('label', { for: 'np1' }, 'New passphrase'), h('input', { id: 'np1', type: 'password', autocomplete: 'new-password', required: true }),
-  h('p', { class: 'muted small' }, 'At least 14 characters. Four unrelated words works well.'),
-  h('label', { for: 'np2' }, 'Repeat it'), h('input', { id: 'np2', type: 'password', autocomplete: 'new-password', required: true })];
+  h('p', { class: 'muted small', id: 'npn', 'aria-live': 'polite' }, PASS_HINT),
+  h('label', { for: 'np2' }, 'Repeat it'), h('input', { id: 'np2', type: 'password', autocomplete: 'new-password', required: true }),
+  h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'nps', onchange: e => { for (const i of e.target.form.querySelectorAll('#np1, #np2')) i.type = e.target.checked ? 'text' : 'password'; } }), h('span', {}, 'Show passphrase'))];
+function passHint(e) {
+  const f = e.currentTarget, a = f.querySelector('#np1').value, b = f.querySelector('#np2').value;
+  f.querySelector('#npn').textContent = !a ? PASS_HINT : a.length < 14 ? `${a.length} of 14 characters so far.` : new Set(a).size < 6 ? 'Long enough, but too repetitive.' : b === a ? 'Long enough, and both match.' : 'Long enough.';
+}
 function newPassError(f) {
   const a = f.querySelector('#np1').value, b = f.querySelector('#np2').value;
-  return a.length < 14 || new Set(a).size < 6 ? 'Use at least 14 varied characters.' : a !== b ? 'The two passphrases don’t match.' : '';
+  return a.length < 14 ? `That’s ${plural(a.length, 'character')}. It needs at least 14, counting spaces.` : new Set(a).size < 6 ? 'That repeats the same few characters. Use at least 6 different ones.' : a !== b ? 'The two passphrases don’t match.' : '';
 }
 function changePass() {
   const form = h('form', { onsubmit: async e => {
@@ -388,7 +394,7 @@ function changePass() {
     ses = n; etag = r.etag; dirty = false; await kset('session', { ...n, lock: lockMins() }).catch(() => {}); await keepLocal();
     $('#sheet').close(); toast('Passphrase changed'); setSync('ok');
   } }, newPassFields(), h('p', { class: 'err', role: 'alert' }), h('button', { class: 'btn' }, 'Change passphrase'), h('p', { class: 'muted small' }, 'Other devices will need the new one.'));
-  form.noValidate = true; sheet('Change passphrase', form);
+  form.noValidate = true; form.addEventListener('input', passHint); sheet('Change passphrase', form);
 }
 
 // ---------- Unlock and first-time setup ----------
@@ -411,7 +417,7 @@ async function gate(msg) {
     } }, newPassFields(), h('p', { class: 'note' }, 'Save it in your password manager. It encrypts everything, so nobody can recover your logbook if you lose it.'),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'okd' }), h('span', {}, 'My health service allows me to record patient URs in this app.')),
     h('p', { class: 'err', role: 'alert' }), h('button', { class: 'btn' }, 'Create my logbook'));
-    form.noValidate = true; return wrap('Set up your logbook', 'Choose the passphrase you’ll use to unlock it.', form);
+    form.noValidate = true; form.addEventListener('input', passHint); return wrap('Set up your logbook', 'Choose the passphrase you’ll use to unlock it.', form);
   }
   if (setup) history.replaceState(null, '', '/');
   const salt = info.salt || local?.salt;
