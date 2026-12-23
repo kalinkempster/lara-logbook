@@ -1,0 +1,10 @@
+node_modules/
+public/figtree.woff2
+public/icon.png
+test/*.png
+test/pid
+test/code
+test/go.sh
+Logbook preview.png
+.vercel
+.env*
