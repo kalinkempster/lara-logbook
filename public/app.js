@@ -157,7 +157,7 @@ function push() {
         if (g !== gen) return;
         if (r.status === 200) { etag = r.etag; if (JSON.stringify(state) === at) { dirty = false; setSync('ok'); } else again = true; await keepLocal(); }
         else if (r.status === 409) { const p = await pull(); if (p === 'ok') again = true; else if (p !== 'locked') setSync('bad'); }
-        else if (r.status === 401) return lock('The passphrase was changed on another device. Unlock with the new one.', true);
+        else if (r.status === 401) return lock('The password was changed on another device. Unlock with the new one.', true);
         else setSync('bad');
       }
     } finally { busy = null; }
@@ -167,7 +167,7 @@ function push() {
 async function pull() {
   const g = gen, r = await api('GET', { token: ses.token });
   if (g !== gen) return 'locked';
-  if (r.status === 401) { await lock('The passphrase was changed on another device. Unlock with the new one.', true); return 'locked'; }
+  if (r.status === 401) { await lock('The password was changed on another device. Unlock with the new one.', true); return 'locked'; }
   if (r.status !== 200 || !r.data) return 'offline';
   if (r.etag !== etag) {
     const remote = await unseal(ses.key, r.data);
@@ -204,7 +204,7 @@ addEventListener('online', refresh);
 async function open(s, remote) {
   const local = await kget('vault');
   let st = null, tag = null, d = false;
-  if (local?.salt === s.salt) try { st = await unseal(s.key, local.data); tag = local.etag; d = local.dirty; } catch { /* different passphrase */ }
+  if (local?.salt === s.salt) try { st = await unseal(s.key, local.data); tag = local.etag; d = local.dirty; } catch { /* different password */ }
   if (remote?.data) { const r = await unseal(s.key, remote.data); st = st && d ? merge(r, st) : r; tag = remote.etag; }
   if (!st) return false;
   ses = s; state = st; etag = tag; dirty = d; sync = remote ? 'ok' : 'off';
@@ -356,7 +356,7 @@ function settings() {
   sheet('Settings', h('label', {}, 'Colour theme'), h('div', { class: 'seg' }, ['system', 'light', 'dark'].map(t => h('button', { 'aria-pressed': String(t === cur), onclick: () => { pref('theme', t); applyTheme(); settings(); } }, t[0].toUpperCase() + t.slice(1)))),
     h('label', { for: 'lockm' }, 'Lock after no activity for'), sel,
     h('button', { class: 'btn quiet', onclick: exportCsv }, 'Export logbook as CSV'), h('p', { class: 'muted small' }, 'The exported file is not encrypted and contains URs. Keep it somewhere approved.'),
-    h('button', { class: 'btn quiet', onclick: changePass }, 'Change passphrase'), h('button', { class: 'btn', onclick: () => lock() }, 'Lock now'));
+    h('button', { class: 'btn quiet', onclick: changePass }, 'Change password'), h('button', { class: 'btn', onclick: () => lock() }, 'Lock now'));
 }
 function exportCsv() {
   const q = v => { v = String(v ?? ''); if (/^[=+\-@\t]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
@@ -364,27 +364,31 @@ function exportCsv() {
   const url = URL.createObjectURL(new Blob(['\ufeff' + [['Procedure', ...LOG_FIELDS.map(f => f.label)], ...rows].map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' }));
   h('a', { href: url, download: `logbook-${today()}.csv` }).click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
-const PASS_HINT = 'At least 14 characters, counting spaces. Four unrelated words works well.';
+const PASS_HINT = 'At least 8 characters, with a letter, a number and a special character.';
+function passProblem(a) {
+  const need = [a.length < 8 && `${8 - a.length} more ${a.length === 7 ? 'character' : 'characters'}`, !/\p{L}/u.test(a) && 'a letter', !/\p{N}/u.test(a) && 'a number', !/[^\p{L}\p{N}]/u.test(a) && 'a special character'].filter(Boolean);
+  return need.length ? 'Still needs ' + need.join(', ').replace(/, ([^,]*)$/, ' and $1') + '.' : '';
+}
 const newPassFields = () => [h('input', { type: 'text', name: 'username', autocomplete: 'username', value: 'lara', hidden: true }),
-  h('label', { for: 'np1' }, 'New passphrase'), h('input', { id: 'np1', type: 'password', autocomplete: 'new-password', required: true }),
+  h('label', { for: 'np1' }, 'New password'), h('input', { id: 'np1', type: 'password', autocomplete: 'new-password', required: true }),
   h('p', { class: 'muted small', id: 'npn', 'aria-live': 'polite' }, PASS_HINT),
   h('label', { for: 'np2' }, 'Repeat it'), h('input', { id: 'np2', type: 'password', autocomplete: 'new-password', required: true }),
-  h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'nps', onchange: e => { for (const i of e.target.form.querySelectorAll('#np1, #np2')) i.type = e.target.checked ? 'text' : 'password'; } }), h('span', {}, 'Show passphrase'))];
+  h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'nps', onchange: e => { for (const i of e.target.form.querySelectorAll('#np1, #np2')) i.type = e.target.checked ? 'text' : 'password'; } }), h('span', {}, 'Show password'))];
 function passHint(e) {
   e.currentTarget.querySelector('.err').textContent = '';
   const f = e.currentTarget, a = f.querySelector('#np1').value, b = f.querySelector('#np2').value;
-  f.querySelector('#npn').textContent = !a ? PASS_HINT : a.length < 14 ? `${a.length} of 14 characters so far.` : new Set(a).size < 6 ? 'Long enough, but too repetitive.' : b === a ? 'Long enough, and both match.' : 'Long enough.';
+  f.querySelector('#npn').textContent = !a ? PASS_HINT : passProblem(a) || (b === a ? 'Good, and both match.' : 'Good. Now repeat it below.');
 }
 function newPassError(f) {
   const a = f.querySelector('#np1').value, b = f.querySelector('#np2').value;
-  return a.length < 14 ? `That’s ${plural(a.length, 'character')}. It needs at least 14, counting spaces.` : new Set(a).size < 6 ? 'That repeats the same few characters. Use at least 6 different ones.' : a !== b ? 'The two passphrases don’t match.' : '';
+  return passProblem(a) || (a !== b ? 'The two passwords don’t match.' : '');
 }
 function changePass() {
   const form = h('form', { onsubmit: async e => {
     e.preventDefault(); const err = form.querySelector('.err'), btn = form.querySelector('.btn');
     if ((err.textContent = newPassError(form))) return;
     btn.disabled = true; btn.textContent = 'Changing…';
-    const stop = m => { err.textContent = m; btn.disabled = false; btn.textContent = 'Change passphrase'; };
+    const stop = m => { err.textContent = m; btn.disabled = false; btn.textContent = 'Change password'; };
     const g = gen, n = await derive(form.querySelector('#np1').value, uid() + uid());
     if (busy) await busy;
     if (g !== gen) return;
@@ -393,9 +397,9 @@ function changePass() {
     if (g !== gen) return;
     if (r.status !== 200) return stop('That didn’t save. Try again.');
     ses = n; etag = r.etag; dirty = false; await kset('session', { ...n, lock: lockMins() }).catch(() => {}); await keepLocal();
-    $('#sheet').close(); toast('Passphrase changed'); setSync('ok');
-  } }, newPassFields(), h('p', { class: 'err', role: 'alert' }), h('button', { class: 'btn' }, 'Change passphrase'), h('p', { class: 'muted small' }, 'Other devices will need the new one.'));
-  form.noValidate = true; form.addEventListener('input', passHint); sheet('Change passphrase', form);
+    $('#sheet').close(); toast('Password changed'); setSync('ok');
+  } }, newPassFields(), h('p', { class: 'err', role: 'alert' }), h('button', { class: 'btn' }, 'Change password'), h('p', { class: 'muted small' }, 'Other devices will need the new one.'));
+  form.noValidate = true; form.addEventListener('input', passHint); sheet('Change password', form);
 }
 
 // ---------- Unlock and first-time setup ----------
@@ -406,7 +410,7 @@ async function gate(msg) {
   if (state) return;
   const setup = location.hash.match(/^#setup=(.+)$/)?.[1];
   if (info.status === 200 && !info.exists) {
-    if (!setup) return wrap('Not set up yet', 'Open the setup link once to choose a passphrase.', '');
+    if (!setup) return wrap('Not set up yet', 'Open the setup link once to choose a password.', '');
     const form = h('form', { class: 'panel', onsubmit: async e => {
       e.preventDefault(); const err = form.querySelector('.err'), btn = form.querySelector('.btn');
       if ((err.textContent = newPassError(form) || (form.querySelector('#okd').checked ? '' : 'Tick the box to continue.'))) return;
@@ -418,21 +422,21 @@ async function gate(msg) {
     } }, newPassFields(), h('p', { class: 'note' }, 'Save it in your password manager. It encrypts everything, so nobody can recover your logbook if you lose it.'),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', id: 'okd' }), h('span', {}, 'My health service allows me to record patient URs in this app.')),
     h('p', { class: 'err', role: 'alert' }), h('button', { class: 'btn' }, 'Create my logbook'));
-    form.noValidate = true; form.addEventListener('input', passHint); return wrap('Set up your logbook', 'Choose the passphrase you’ll use to unlock it.', form);
+    form.noValidate = true; form.addEventListener('input', passHint); return wrap('Set up your logbook', 'Choose the password you’ll use to unlock it.', form);
   }
   if (setup) history.replaceState(null, '', '/');
   const salt = info.salt || local?.salt;
   if (!salt) return wrap('Can’t connect', 'Check your connection, then try again.', h('button', { class: 'btn', onclick: () => gate() }, 'Try again'));
   const form = h('form', { class: 'panel', onsubmit: async e => {
     e.preventDefault(); const err = form.querySelector('.err'), btn = form.querySelector('.btn'), pw = form.querySelector('#pw');
-    if (!pw.value) { err.textContent = 'Enter your passphrase.'; return; }
+    if (!pw.value) { err.textContent = 'Enter your password.'; return; }
     err.textContent = ''; btn.disabled = true; btn.textContent = 'Unlocking…';
     const s = await derive(pw.value, salt), r = await api('GET', { token: s.token });
     if ((r.status === 200 || r.status === 0 || r.status >= 500) && await open(s, r.status === 200 ? r : null).catch(() => false)) return;
-    err.textContent = r.status === 429 ? 'Too many tries. Wait 10 minutes.' : r.status === 401 || local ? 'That passphrase isn’t right.' : 'Can’t connect. Try again.';
+    err.textContent = r.status === 429 ? 'Too many tries. Wait 10 minutes.' : r.status === 401 || local ? 'That password isn’t right.' : 'Can’t connect. Try again.';
     btn.disabled = false; btn.textContent = 'Unlock'; pw.select();
-  } }, h('input', { type: 'text', name: 'username', autocomplete: 'username', value: 'lara', hidden: true }), h('label', { for: 'pw' }, 'Passphrase'), h('input', { id: 'pw', type: 'password', autocomplete: 'current-password' }), h('p', { class: 'err', role: 'alert' }), h('button', { class: 'btn' }, 'Unlock'));
-  wrap('Lara’s Logbook', msg || 'Enter your passphrase to unlock.', form);
+  } }, h('input', { type: 'text', name: 'username', autocomplete: 'username', value: 'lara', hidden: true }), h('label', { for: 'pw' }, 'Password'), h('input', { id: 'pw', type: 'password', autocomplete: 'current-password' }), h('p', { class: 'err', role: 'alert' }), h('button', { class: 'btn' }, 'Unlock'));
+  wrap('Lara’s Logbook', msg || 'Enter your password to unlock.', form);
 }
 (async () => {
   const s = await kget('session'), last = +pref('seen') || 0;

@@ -1,6 +1,6 @@
 import json,urllib.request
 from playwright.sync_api import sync_playwright
-U='http://localhost:4173/'; P='orchid lantern gravel tuba'
+U='http://localhost:4173/'; P='Orchid7!'
 def T(c,m): print(('ok  ' if c else 'FAIL')+' '+m)
 with sync_playwright() as p:
     b=p.chromium.launch(); mk=lambda **k: b.new_context(viewport={'width':390,'height':844},device_scale_factor=1.5,timezone_id='Australia/Melbourne',locale='en-AU',**k)
@@ -37,7 +37,7 @@ with sync_playwright() as p:
     # tick + delete
     g.evaluate("location.hash='/'"); g.wait_for_timeout(100); g.click('.remind .tick >> nth=0'); g.wait_for_timeout(200); T('MSU' not in g.inner_text('.remind'),'tick clears')
     # change pass
-    g.click('[aria-label=Settings]'); g.screenshot(path='test/settings.png'); g.click('text=Change passphrase'); N='velvet compass thirteen owls'; g.fill('#np1',N); g.fill('#np2',N); g.click('#sheet .btn'); g.wait_for_selector('#sheet:not([open])',state='attached'); g.wait_for_timeout(1500)
+    g.click('[aria-label=Settings]'); g.screenshot(path='test/settings.png'); g.click('text=Change password'); N='velvet-9'; g.fill('#np1',N); g.fill('#np2',N); g.click('#sheet .btn'); g.wait_for_selector('#sheet:not([open])',state='attached'); g.wait_for_timeout(1500)
     g2.click('.sync'); g2.wait_for_selector('#pw'); T('changed on another' in g2.inner_text('.gate'),'B locked after change'); g2.fill('#pw',N); g2.click('.btn'); g2.wait_for_selector('.tiles'); T(True,'B unlocks with new')
     # autolock
     g.clock.fast_forward(16*60*1000); g.wait_for_selector('#pw'); T('inactivity' in g.inner_text('.gate') and '1234567' not in g.content(),'autolock')
