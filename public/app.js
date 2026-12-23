@@ -99,7 +99,10 @@ const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 32768) s += St
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 async function derive(pass, salt) {
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass.normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unhex(salt), iterations: 600000 }, base, 512);
+  return fromBits(salt, await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unhex(salt), iterations: 600000 }, base, 512));
+}
+async function fromBits(salt, bits) {
+  raw = bits; // kept in memory only, until locked, so biometrics can be turned on without retyping the password
   return { salt, token: hex(bits.slice(32)), key: await crypto.subtle.importKey('raw', bits.slice(0, 32), 'AES-GCM', false, ['encrypt', 'decrypt']) };
 }
 async function seal(key, obj) {
@@ -110,6 +113,64 @@ async function seal(key, obj) {
 async function unseal(key, s) {
   const u = unb64(s);
   return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u.subarray(0, 12) }, key, u.subarray(12))));
+}
+
+// ---------- Face ID / fingerprint ----------
+// The phone's passkey gives a secret only after a biometric check (WebAuthn PRF). That secret encrypts the
+// login key kept on this device. Without the check, the stored copy is useless. The password always still works.
+let raw = null, bio = null, bioOk = false;
+const BIO = 'Face ID or fingerprint';
+async function bioInit() {
+  bio = await kget('bio') || null;
+  try {
+    bioOk = !!window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+    const caps = bioOk && await PublicKeyCredential.getClientCapabilities?.();
+    if (caps && caps['extension:prf'] === false) bioOk = false;
+  } catch { bioOk = false; }
+}
+async function bioKey(secret) {
+  const k = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: new TextEncoder().encode('logbook-unlock') }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+const bioAsk = (id, prf) => navigator.credentials.get({ publicKey: { challenge: rnd(32), rpId: location.hostname, userVerification: 'required', timeout: 60000,
+  allowCredentials: [{ type: 'public-key', id, transports: ['internal'] }], extensions: { prf: { eval: { first: prf } } } } }).then(c => c.getClientExtensionResults().prf?.results?.first);
+async function bioOn() {
+  const s = ses, bits = raw, prf = rnd(32);
+  const c = await navigator.credentials.create({ publicKey: { challenge: rnd(32), rp: { id: location.hostname, name: 'Lara’s Logbook' }, user: { id: rnd(16), name: 'Lara’s Logbook', displayName: 'Lara’s Logbook' },
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], timeout: 60000,
+    authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' }, extensions: { prf: { eval: { first: prf } } } } });
+  const ext = c.getClientExtensionResults().prf, id = new Uint8Array(c.rawId);
+  const secret = ext?.results?.first || (ext?.enabled ? await bioAsk(id, prf) : null);
+  if (!secret) throw new Error('unsupported');
+  if (s !== ses) throw new Error('locked');
+  const iv = rnd(12), rec = { id, prf, salt: s.salt, iv, box: await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await bioKey(secret), bits) };
+  await kset('bio', rec); bio = rec;
+}
+async function bioOpen() {
+  const secret = await bioAsk(bio.id, bio.prf);
+  if (!secret) throw new Error('unsupported');
+  return fromBits(bio.salt, await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bio.iv }, await bioKey(secret), bio.box));
+}
+async function bioOff() { bio = null; await kdel('bio'); }
+const bioErr = e => e.message === 'unsupported' ? 'This phone or browser can’t do this securely. Keep using your password.' : e.name === 'NotAllowedError' ? 'That was cancelled or didn’t match. Try again.' : 'That didn’t work. Try again, or use your password.';
+function bioSheet() {
+  const needPw = !raw;
+  const form = h('form', { onsubmit: async e => {
+    e.preventDefault(); const err = form.querySelector('.err'), btn = form.querySelector('.btn');
+    err.textContent = ''; btn.disabled = true;
+    try {
+      if (!raw) {
+        const s = await derive(form.querySelector('#bpw').value, ses.salt);
+        if (s.token !== ses.token) { raw = null; err.textContent = 'That password isn’t right.'; return; }
+      }
+      await bioOn(); $('#sheet').close(); toast('Turned on for this device'); render();
+    } catch (x) { err.textContent = bioErr(x); } finally { btn.disabled = false; }
+  } }, h('p', {}, 'Unlock with this device’s fingerprint or face check. Your password still works, and you’ll need it on other devices, so keep it saved.'),
+  h('p', { class: 'note' }, 'Anyone whose face or fingerprint is set up on this device could open the logbook. Depending on the phone, its passcode may work too.'),
+  needPw && [h('input', { type: 'text', name: 'username', autocomplete: 'username', value: 'lara', hidden: true }), h('label', { for: 'bpw' }, 'Confirm your password'), h('input', { id: 'bpw', type: 'password', autocomplete: 'current-password' })],
+  h('p', { class: 'err', role: 'alert' }), h('button', { class: 'btn' }, 'Turn on'));
+  form.noValidate = true; sheet(BIO, form);
 }
 
 // ---------- State and sync ----------
@@ -192,7 +253,7 @@ const touch = () => { seen = Date.now(); if (ses && seen - (+pref('seen') || 0) 
 const expired = () => Date.now() - Math.max(seen, +pref('seen') || 0) > lockMins() * 60000;
 async function lock(msg, noSave) {
   if (ses && dirty && !noSave) await keepLocal();
-  gen++; ses = state = etag = null; dirty = again = false;
+  gen++; ses = state = etag = raw = null; dirty = again = false;
   await kdel('session');
   $('#sheet').close(); $('#sheet').replaceChildren();
   gate(msg);
@@ -288,7 +349,8 @@ function home() {
   const group = (b, title) => { const r = rem.filter(([, i]) => bucket(i.due) === b); return r.length ? [h('h3', { class: b === 'late' ? 'late' : null }, title), h('div', {}, r.map(([k, i]) => row(k, i, true)))] : []; };
   const month = new Date().toLocaleDateString('en-AU', { month: 'long' });
   const tile = (p, ic, t, sub) => h('button', { class: 'tile', onclick: () => go('/' + p) }, icon(ic), h('div', {}, h('b', {}, t), h('span', {}, sub)));
-  return [top('Lara’s Logbook', null, new Date().toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })),
+  const offer = bioOk && !bio && !pref('bioNo') && h('div', { class: 'note' }, 'Unlock with ' + BIO + ' instead of typing your password.', h('div', { class: 'two' }, h('button', { onclick: bioSheet }, 'Turn on'), h('button', { onclick: () => { pref('bioNo', 1); render(); } }, 'Not now')));
+  return [top('Lara’s Logbook', null, new Date().toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })), offer,
     h('section', { class: 'panel remind' }, h('h2', {}, 'Upcoming reminders'), rem.length ? [...group('late', 'Overdue'), ...group('month', 'Due in ' + month), ...group('week', 'In the next 7 days')] : h('p', { class: 'muted' }, `Nothing due in ${month} or the next 7 days.`)),
     h('nav', { class: 'tiles', 'aria-label': 'Menu' }, tile('logbook', 'book', 'Logbook', plural(all('log').length, 'case')),
       ...Object.entries(LISTS).map(([k, c]) => tile(k, c.icon, c.title, open_(k).length + ' open'))), syncLine()];
@@ -352,11 +414,12 @@ addEventListener('hashchange', () => { $('#sheet').close(); render(); });
 // ---------- Settings ----------
 function settings() {
   const cur = pref('theme') || 'system';
-  const sel = h('select', { id: 'lockm', onchange: e => { change('settings', { ...state.items.settings, lock: +e.target.value }); kset('session', { ...ses, lock: +e.target.value }).catch(() => {}); } }, [[5, '5 minutes'], [15, '15 minutes'], [60, '1 hour'], [480, '8 hours']].map(([v, t]) => h('option', { value: v, selected: v === lockMins() }, t)));
-  sheet('Settings', h('label', {}, 'Colour theme'), h('div', { class: 'seg' }, ['system', 'light', 'dark'].map(t => h('button', { 'aria-pressed': String(t === cur), onclick: () => { pref('theme', t); applyTheme(); settings(); } }, t[0].toUpperCase() + t.slice(1)))),
+  const sel = h('select', { id: 'lockm', onchange: e => { change('settings', { ...state.items.settings, lock: +e.target.value }); kset('session', { ...ses, lock: +e.target.value }).catch(() => {}); } }, [[1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour'], [480, '8 hours']].map(([v, t]) => h('option', { value: v, selected: v === lockMins() }, t)));
+  sheet('Settings', ...[h('label', {}, 'Colour theme'), h('div', { class: 'seg' }, ['system', 'light', 'dark'].map(t => h('button', { 'aria-pressed': String(t === cur), onclick: () => { pref('theme', t); applyTheme(); settings(); } }, t[0].toUpperCase() + t.slice(1)))),
     h('label', { for: 'lockm' }, 'Lock after no activity for'), sel,
+    (bioOk || bio) && h('button', { class: 'btn quiet', onclick: async () => { if (!bio) return bioSheet(); await bioOff(); pref('bioNo', 1); toast('Turned off. Use your password.'); settings(); } }, (bio ? 'Turn off ' : 'Turn on ') + BIO),
     h('button', { class: 'btn quiet', onclick: exportCsv }, 'Export logbook as CSV'), h('p', { class: 'muted small' }, 'The exported file is not encrypted and contains URs. Keep it somewhere approved.'),
-    h('button', { class: 'btn quiet', onclick: changePass }, 'Change password'), h('button', { class: 'btn', onclick: () => lock() }, 'Lock now'));
+    h('button', { class: 'btn quiet', onclick: changePass }, 'Change password'), h('button', { class: 'btn', onclick: () => lock() }, 'Lock now')].filter(Boolean));
 }
 function exportCsv() {
   const q = v => { v = String(v ?? ''); if (/^[=+\-@\t]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
@@ -397,7 +460,8 @@ function changePass() {
     if (g !== gen) return;
     if (r.status !== 200) return stop('That didn’t save. Try again.');
     ses = n; etag = r.etag; dirty = false; await kset('session', { ...n, lock: lockMins() }).catch(() => {}); await keepLocal();
-    $('#sheet').close(); toast('Password changed'); setSync('ok');
+    const had = !!bio; if (had) { await bioOff(); try { localStorage.removeItem('bioNo'); } catch { /* ignore */ } }
+    $('#sheet').close(); toast(had ? 'Password changed. Turn biometrics on again.' : 'Password changed'); setSync('ok'); render();
   } }, newPassFields(), h('p', { class: 'err', role: 'alert' }), h('button', { class: 'btn' }, 'Change password'), h('p', { class: 'muted small' }, 'Other devices will need the new one.'));
   form.noValidate = true; form.addEventListener('input', passHint); sheet('Change password', form);
 }
@@ -427,18 +491,30 @@ async function gate(msg) {
   if (setup) history.replaceState(null, '', '/');
   const salt = info.salt || local?.salt;
   if (!salt) return wrap('Can’t connect', 'Check your connection, then try again.', h('button', { class: 'btn', onclick: () => gate() }, 'Try again'));
+  if (bio && bio.salt !== salt) await bioOff(); // password was changed on another device
+  const bioBtn = bio && h('button', { type: 'button', class: 'btn bio', onclick: async () => {
+    const err = form.querySelector('.err'); err.textContent = ''; bioBtn.disabled = true;
+    try {
+      const s = await bioOpen(), r = await api('GET', { token: s.token });
+      if ((r.status === 200 || r.status === 0 || r.status >= 500) && await open(s, r.status === 200 ? r : null)) return;
+      err.textContent = 'That didn’t work. Use your password.';
+    } catch (x) { err.textContent = bioErr(x); }
+    bioBtn.disabled = false;
+  } }, 'Unlock with ' + BIO);
   const form = h('form', { class: 'panel', onsubmit: async e => {
-    e.preventDefault(); const err = form.querySelector('.err'), btn = form.querySelector('.btn'), pw = form.querySelector('#pw');
+    e.preventDefault(); const err = form.querySelector('.err'), btn = form.querySelector('.btn.pw'), pw = form.querySelector('#pw');
     if (!pw.value) { err.textContent = 'Enter your password.'; return; }
     err.textContent = ''; btn.disabled = true; btn.textContent = 'Unlocking…';
     const s = await derive(pw.value, salt), r = await api('GET', { token: s.token });
     if ((r.status === 200 || r.status === 0 || r.status >= 500) && await open(s, r.status === 200 ? r : null).catch(() => false)) return;
     err.textContent = r.status === 429 ? 'Too many tries. Wait 10 minutes.' : r.status === 401 || local ? 'That password isn’t right.' : 'Can’t connect. Try again.';
     btn.disabled = false; btn.textContent = 'Unlock'; pw.select();
-  } }, h('input', { type: 'text', name: 'username', autocomplete: 'username', value: 'lara', hidden: true }), h('label', { for: 'pw' }, 'Password'), h('input', { id: 'pw', type: 'password', autocomplete: 'current-password' }), h('p', { class: 'err', role: 'alert' }), h('button', { class: 'btn' }, 'Unlock'));
-  wrap('Lara’s Logbook', msg || 'Enter your password to unlock.', form);
+  } }, h('input', { type: 'text', name: 'username', autocomplete: 'username', value: 'lara', hidden: true }), h('label', { for: 'pw' }, 'Password'), h('input', { id: 'pw', type: 'password', autocomplete: 'current-password' }), h('p', { class: 'err', role: 'alert' }), h('button', { class: 'btn pw' + (bio ? ' quiet' : '') }, 'Unlock'));
+  if (bioBtn) form.prepend(bioBtn);
+  wrap('Lara’s Logbook', msg || (bio ? 'Unlock to continue.' : 'Enter your password to unlock.'), form);
 }
 (async () => {
+  await bioInit();
   const s = await kget('session'), last = +pref('seen') || 0;
   if (s?.key && Date.now() - last < s.lock * 60000) {
     const { lock: _, ...k } = s;
