@@ -364,9 +364,9 @@ function exportCsv() {
   const url = URL.createObjectURL(new Blob(['\ufeff' + [['Procedure', ...LOG_FIELDS.map(f => f.label)], ...rows].map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' }));
   h('a', { href: url, download: `logbook-${today()}.csv` }).click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
-const PASS_HINT = 'At least 8 characters, with a letter, a number and a special character.';
+const PASS_HINT = 'At least 8 characters, with a letter and a number.';
 function passProblem(a) {
-  const need = [a.length < 8 && `${8 - a.length} more ${a.length === 7 ? 'character' : 'characters'}`, !/\p{L}/u.test(a) && 'a letter', !/\p{N}/u.test(a) && 'a number', !/[^\p{L}\p{N}]/u.test(a) && 'a special character'].filter(Boolean);
+  const need = [a.length < 8 && `${8 - a.length} more ${a.length === 7 ? 'character' : 'characters'}`, !/\p{L}/u.test(a) && 'a letter', !/\p{N}/u.test(a) && 'a number'].filter(Boolean);
   return need.length ? 'Still needs ' + need.join(', ').replace(/, ([^,]*)$/, ' and $1') + '.' : '';
 }
 const newPassFields = () => [h('input', { type: 'text', name: 'username', autocomplete: 'username', value: 'lara', hidden: true }),
