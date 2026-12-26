@@ -9,7 +9,7 @@ const LISTS = {
   followup: { title: 'Follow Up', one: 'result', icon: 'flask', name: 'result', fields: [
     { key: 'ur', label: 'UR', type: 'text', required: true },
     { key: 'result', label: 'Results', type: 'text', required: true },
-    { key: 'due', label: 'Date', type: 'date', required: true },
+    { key: 'due', label: 'Date sent', type: 'date', required: true, today: true, past: true }, // stored as `due`, but it is the date sent
     { key: 'context', label: 'Comment', type: 'area' },
     { key: 'status', label: 'Status', type: 'status', required: true }], empty: 'No results to follow up.' },
   assessments: { title: 'Assessments', one: 'assessment', icon: 'clip', name: 'name', fields: [
@@ -20,6 +20,7 @@ const LISTS = {
     { key: 'due', label: 'Due date', type: 'date' }], empty: 'No tasks yet.' },
 };
 const STATUS = ['Sent', 'Pending', 'Completed']; // red, yellow, green. Completed clears the reminder.
+const CHASE_AFTER = 7; // a result joins the reminders once it was sent more than this many days ago
 const TILES = ['Caesarean', 'Delivery', 'Forceps', 'Vacuum'];
 const Y1 = 'Due by 52 weeks of training time (end of Year 1)';
 // Source: ranzcog.edu.au/training/franzcog/training-requirements, checked 23/12/2026
@@ -338,6 +339,8 @@ function edit(kind, id) {
     e.preventDefault();
     const v = read(form, cfg.fields), miss = cfg.fields.find(f => f.required && !v[f.key]);
     if (miss) { form.querySelector('.err').textContent = `Enter ${miss.label === 'UR' ? 'a UR' : 'the ' + miss.label.toLowerCase()}.`; return; }
+    const ahead = cfg.fields.find(f => f.past && v[f.key] > today());
+    if (ahead) { form.querySelector('.err').textContent = `${ahead.label} can’t be in the future.`; return; }
     const old = state.items[id] || { k: kind, done: '' };
     if (v.status) v.done = v.status === 'Completed' ? old.done || today() : '';
     $('#sheet').close(); change(id || uid(), { ...old, ...v });
@@ -358,6 +361,12 @@ function dueText(d) {
   const n = Math.round((new Date(d + 'T12:00') - new Date(today() + 'T12:00')) / 864e5);
   return n === 0 ? 'Due today' : n === 1 ? 'Due tomorrow' : n < 0 ? `Overdue, was due ${au(d)}` : `Due ${au(d)}`;
 }
+const daysSince = d => Math.round((new Date(today() + 'T12:00') - new Date(d + 'T12:00')) / 864e5);
+function sentText(d) {
+  const n = daysSince(d);
+  return (n < 0 ? 'Date sent is in the future' : n === 0 ? 'Sent today' : plural(n, 'day') + ' since sent') + ` (${au(d)})`;
+}
+const when = (k, i) => k === 'followup' ? (i.due && daysSince(i.due) > CHASE_AFTER ? 'chase' : null) : bucket(i.due);
 function bucket(d) {
   if (!d) return null;
   const t = today(), w = new Date(); w.setDate(w.getDate() + 7);
@@ -374,7 +383,7 @@ function row(kind, i, showKind) {
     } }, h('i', {}, icon('tick'))),
     h('button', { class: 'main', onclick: () => edit(kind, i.id) }, h('b', {}, i[cfg.name]),
       i.ur && h('span', { class: 'sub' }, 'UR ' + i.ur),
-      h('span', { class: 'sub' }, showKind && cfg.title + ', ', i.done ? 'Done ' + au(i.done) : h('span', { class: bucket(i.due) === 'late' ? 'late' : null }, showKind ? dueText(i.due).replace(/^./, c => c.toLowerCase()) : dueText(i.due))),
+      h('span', { class: 'sub' }, showKind && cfg.title + ', ', i.done ? 'Done ' + au(i.done) : h('span', { class: ['late', 'chase'].includes(when(kind, i)) ? 'late' : null }, (kind === 'followup' ? sentText : dueText)(i.due).replace(/^./, c => showKind ? c.toLowerCase() : c))),
       extra && h('span', { class: 'sub' }, extra)),
     kind === 'followup' && h('span', { class: 'pill st-' + statusOf(i) }, statusOf(i)));
 }
@@ -387,14 +396,14 @@ function syncLine() {
     { ok: 'Saved and encrypted', saving: 'Saving…', bad: 'Saved on this phone only. Tap to try syncing again.', off: 'Offline. Showing this phone’s last copy. Tap to retry.' }[sync], bad ? '' : icon('tick'));
 }
 function home() {
-  const rem = Object.keys(LISTS).flatMap(k => open_(k).map(i => [k, i])).filter(([, i]) => bucket(i.due)).sort((a, b) => byDue(a[1], b[1]));
-  const group = (b, title) => { const r = rem.filter(([, i]) => bucket(i.due) === b); return r.length ? [h('h3', { class: b === 'late' ? 'late' : null }, title), h('div', {}, r.map(([k, i]) => row(k, i, true)))] : []; };
+  const rem = Object.keys(LISTS).flatMap(k => open_(k).map(i => [k, i])).filter(([k, i]) => when(k, i)).sort((a, b) => byDue(a[1], b[1]));
+  const group = (b, title) => { const r = rem.filter(([k, i]) => when(k, i) === b); return r.length ? [h('h3', { class: b === 'late' || b === 'chase' ? 'late' : null }, title), h('div', {}, r.map(([k, i]) => row(k, i, true)))] : []; };
   const month = new Date().toLocaleDateString('en-AU', { month: 'long' });
   const tile = (p, ic, t, sub) => h('button', { class: 'tile', onclick: () => go('/' + p) }, icon(ic), h('div', {}, h('b', {}, t), h('span', {}, sub)));
   const waits = toAdd().length;
   const offer = bioOk && !bio && !pref('bioNo') && h('div', { class: 'note' }, 'Unlock with ' + BIO + ' instead of typing your password.', h('div', { class: 'two' }, h('button', { onclick: bioSheet }, 'Turn on'), h('button', { onclick: () => { pref('bioNo', 1); render(); } }, 'Not now')));
   return [top('Lara’s Logbook', null, new Date().toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })), waits > 0 && h('div', { class: 'note' }, plural(waits, 'item') + ' waiting to be added.', h('button', { onclick: offerLink }, 'Review and add')), offer,
-    h('section', { class: 'panel remind' }, h('h2', {}, 'Upcoming reminders'), rem.length ? [...group('late', 'Overdue'), ...group('month', 'Due in ' + month), ...group('week', 'In the next 7 days')] : h('p', { class: 'muted' }, `Nothing due in ${month} or the next 7 days.`)),
+    h('section', { class: 'panel remind' }, h('h2', {}, 'Upcoming reminders'), rem.length ? [...group('late', 'Overdue'), ...group('chase', `Results sent over ${CHASE_AFTER} days ago`), ...group('month', 'Due in ' + month), ...group('week', 'In the next 7 days')] : h('p', { class: 'muted' }, `Nothing due in ${month} or the next 7 days, and no results to chase.`)),
     h('nav', { class: 'tiles', 'aria-label': 'Menu' }, tile('logbook', 'book', 'Logbook', plural(all('log').length, 'case')),
       ...Object.entries(LISTS).map(([k, c]) => tile(k, c.icon, c.title, open_(k).length + ' open'))), syncLine()];
 }
