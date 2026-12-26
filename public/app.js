@@ -212,7 +212,7 @@ function setSync(s) { if (s === 'bad' && sync !== 'bad') toast('Not synced yet. 
 function push() {
   again = true;
   busy ??= (async () => {
-    const g = gen;
+    const g = gen; let clashes = 0;
     try {
       while (again && g === gen) {
         again = false;
@@ -220,7 +220,7 @@ function push() {
         const at = JSON.stringify(state), r = await api('PUT', { token: ses.token, body: { token: ses.token, salt: ses.salt, etag, data: await seal(ses.key, state) } });
         if (g !== gen) return;
         if (r.status === 200) { etag = r.etag; if (JSON.stringify(state) === at) { dirty = false; setSync('ok'); } else again = true; await keepLocal(); }
-        else if (r.status === 409) { const p = await pull(); if (p === 'ok') again = true; else if (p !== 'locked') setSync('bad'); }
+        else if (r.status === 409) { const p = await pull(); if (p === 'ok' && ++clashes < 6) again = true; else if (p !== 'locked') setSync('bad'); }
         else if (r.status === 401) return lock('The password was changed on another device. Unlock with the new one.', true);
         else setSync('bad');
       }
