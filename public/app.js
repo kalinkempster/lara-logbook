@@ -7,9 +7,11 @@ const LOG_FIELDS = [
 ];
 const LISTS = {
   followup: { title: 'Follow Up', one: 'result', icon: 'flask', name: 'result', fields: [
-    { key: 'result', label: 'Result', type: 'text', required: true },
-    { key: 'context', label: 'Context', type: 'area' },
-    { key: 'due', label: 'Date due', type: 'date', required: true }], empty: 'No results to follow up.' },
+    { key: 'ur', label: 'UR', type: 'text', required: true },
+    { key: 'result', label: 'Results', type: 'text', required: true },
+    { key: 'due', label: 'Date', type: 'date', required: true },
+    { key: 'context', label: 'Comment', type: 'area' },
+    { key: 'status', label: 'Status', type: 'status', required: true }], empty: 'No results to follow up.' },
   assessments: { title: 'Assessments', one: 'assessment', icon: 'clip', name: 'name', fields: [
     { key: 'name', label: 'Name', type: 'text', required: true },
     { key: 'due', label: 'Date due', type: 'date' }], empty: 'No assessments yet.' },
@@ -17,6 +19,7 @@ const LISTS = {
     { key: 'task', label: 'Task', type: 'text', required: true },
     { key: 'due', label: 'Due date', type: 'date' }], empty: 'No tasks yet.' },
 };
+const STATUS = ['Sent', 'Pending', 'Completed']; // red, yellow, green. Completed clears the reminder.
 const TILES = ['Caesarean', 'Delivery', 'Forceps', 'Vacuum'];
 const Y1 = 'Due by 52 weeks of training time (end of Year 1)';
 // Source: ranzcog.edu.au/training/franzcog/training-requirements, checked 23/12/2026
@@ -279,10 +282,17 @@ async function open(s, remote) {
 function field(f, v) {
   const id = 'f-' + f.key + '-' + uid(), p = { id, name: f.key, required: f.required, autocomplete: 'off' };
   const val = v ?? (f.today ? today() : '');
+  if (f.type === 'status') {
+    const inp = h('input', { type: 'hidden', name: f.key }), pick = x => { inp.value = x; seg.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.textContent === x))); };
+    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': f.label }, STATUS.map(x => h('button', { type: 'button', class: 'st-' + x, onclick: () => pick(x) }, x)));
+    pick(val || STATUS[0]);
+    return [h('span', { class: 'lab' }, f.label), seg, inp];
+  }
   const el = f.type === 'area' ? h('textarea', p) : h('input', { ...p, type: f.type, ...(f.type === 'text' && { autocapitalize: f.key === 'ur' ? 'characters' : 'sentences', spellcheck: f.key === 'ur' ? 'false' : 'true' }) });
   el.value = val;
   return [h('label', { for: id }, f.label + (f.required ? '' : ' (optional)')), el];
 }
+const statusOf = i => i.done ? 'Completed' : STATUS.slice(0, 2).includes(i.status) ? i.status : 'Pending';
 const read = (form, fields) => Object.fromEntries(fields.map(f => [f.key, form.elements[f.key].value.trim()]));
 function sheet(title, ...kids) {
   const d = $('#sheet');
@@ -300,9 +310,11 @@ function edit(kind, id) {
     e.preventDefault();
     const v = read(form, cfg.fields), miss = cfg.fields.find(f => f.required && !v[f.key]);
     if (miss) { form.querySelector('.err').textContent = `Enter ${miss.label === 'UR' ? 'a UR' : 'the ' + miss.label.toLowerCase()}.`; return; }
-    $('#sheet').close(); change(id || uid(), { ...(state.items[id] || { k: kind, done: '' }), ...v });
+    const old = state.items[id] || { k: kind, done: '' };
+    if (v.status) v.done = v.status === 'Completed' ? old.done || today() : '';
+    $('#sheet').close(); change(id || uid(), { ...old, ...v });
     toast(id ? 'Changes saved' : 'Added');
-  } }, cfg.fields.map(f => field(f, cur?.[f.key])), h('p', { class: 'err', role: 'alert' }),
+  } }, cfg.fields.map(f => field(f, f.type === 'status' && cur ? statusOf(cur) : cur?.[f.key])), h('p', { class: 'err', role: 'alert' }),
   h('button', { class: 'btn' }, id ? 'Save changes' : 'Add ' + cfg.one),
   id && h('button', { type: 'button', class: 'btn danger', onclick: e => {
     if (!e.target.dataset.sure) { e.target.dataset.sure = 1; e.target.textContent = 'Tap again to delete. This cannot be undone.'; return; }
@@ -330,11 +342,13 @@ function row(kind, i, showKind) {
   const cfg = LISTS[kind], extra = kind === 'followup' ? i.context : i.note;
   return h('div', { class: 'row' + (i.done ? ' done' : '') },
     h('button', { class: 'tick', 'aria-label': (i.done ? 'Reopen ' : 'Mark done: ') + i[cfg.name], 'aria-pressed': String(!!i.done), onclick: () => {
-      const { id, ...rest } = i; change(id, { ...rest, done: i.done ? '' : today() }); toast(i.done ? 'Reopened' : 'Marked done');
+      const { id, ...rest } = i; change(id, { ...rest, done: i.done ? '' : today(), ...(kind === 'followup' && { status: i.done ? 'Pending' : 'Completed' }) }); toast(i.done ? 'Reopened' : 'Marked done');
     } }, h('i', {}, icon('tick'))),
     h('button', { class: 'main', onclick: () => edit(kind, i.id) }, h('b', {}, i[cfg.name]),
+      i.ur && h('span', { class: 'sub' }, 'UR ' + i.ur),
       h('span', { class: 'sub' }, showKind && cfg.title + ', ', i.done ? 'Done ' + au(i.done) : h('span', { class: bucket(i.due) === 'late' ? 'late' : null }, showKind ? dueText(i.due).replace(/^./, c => c.toLowerCase()) : dueText(i.due))),
-      extra && h('span', { class: 'sub' }, extra)));
+      extra && h('span', { class: 'sub' }, extra)),
+    kind === 'followup' && h('span', { class: 'pill st-' + statusOf(i) }, statusOf(i)));
 }
 function top(title, back, extra) {
   return h('header', { class: 'top' }, back && h('button', { class: 'icon back', 'aria-label': 'Back', onclick: () => go(back) }, icon('back')), h('div', {}, h('h1', {}, title), extra && h('p', { class: 'muted small' }, extra)), h('button', { class: 'icon', 'aria-label': 'Settings', onclick: settings }, icon('gear')));
@@ -419,7 +433,7 @@ function takeLink() {
   history.replaceState(null, '', '/');
   try {
     const rows = JSON.parse(new TextDecoder().decode(unb64(m[1].replace(/-/g, '+').replace(/_/g, '/'))));
-    const ok = Array.isArray(rows) && rows.length > 0 && rows.length <= 50 && rows.every(r => Array.isArray(r) && Object.hasOwn(LISTS, r[0]) && typeof r[1] === 'string' && r[1].trim() && r[1].length <= 200 && (r[2] === '' ? r[0] !== 'followup' : /^\d{4}-\d\d-\d\d$/.test(r[2]) && !isNaN(new Date(r[2] + 'T12:00'))));
+    const ok = Array.isArray(rows) && rows.length > 0 && rows.length <= 50 && rows.every(r => Array.isArray(r) && Object.hasOwn(LISTS, r[0]) && r[0] !== 'followup' && typeof r[1] === 'string' && r[1].trim() && r[1].length <= 200 && (r[2] === '' || /^\d{4}-\d\d-\d\d$/.test(r[2]) && !isNaN(new Date(r[2] + 'T12:00'))));
     if (ok) pending = rows; else toast('That link isn’t valid.');
   } catch { toast('That link isn’t valid.'); }
   return true;

@@ -14,7 +14,7 @@ with sync_playwright() as p:
     g.click('text=Add all 4'); g.wait_for_timeout(500); g.evaluate("location.hash='/tasks'"); g.wait_for_timeout(200); T('4 open' in g.inner_text('main'),'added'); g.screenshot(path='test/link2.png')
     g.evaluate("h=>location.hash=h",enc(R)); g.wait_for_timeout(400); T('already' in g.inner_text('#toast'),'no duplicates')
     g.reload(); g.wait_for_selector('.tiles'); T('4 open' in g.inner_text('.tiles'),'saved')
-    for bad in([['log','x','']],[['tasks','x','soon']],[['constructor','x','']],{'a':1}):
+    for bad in([['log','x','']],[['followup','x','2027-01-01']],[['tasks','x','soon']],[['constructor','x','']],{'a':1}):
         g.evaluate("h=>location.hash=h",enc(bad)); g.wait_for_timeout(200); T('valid' in g.inner_text('#toast') and not g.evaluate("document.querySelector('#sheet').open"),'bad link refused')
     g.clock.set_fixed_time('2027-04-02T09:00:00+11:00'); g.evaluate("location.hash='/tasks'"); g.wait_for_timeout(100); g.evaluate("location.hash='/'"); g.wait_for_timeout(200); r=g.inner_text('main'); T('Sample task 1' in r and 'Sample task 2' not in r,'shows on home in April')
     b.close()
