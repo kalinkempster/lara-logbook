@@ -272,7 +272,7 @@ async function open(s, remote) {
   seen = Date.now(); pref('seen', seen);
   await kset('session', { ...s, lock: lockMins() }).catch(() => {});
   if (dirty) push(); else keepLocal();
-  render(); return true;
+  render(); setTimeout(offerLink); return true;
 }
 
 // ---------- Forms ----------
@@ -409,7 +409,33 @@ function render() {
   if (lastPage !== location.hash) scrollTo(0, 0);
   lastPage = location.hash;
 }
-addEventListener('hashchange', () => { $('#sheet').close(); render(); });
+addEventListener('hashchange', () => { const link = takeLink(); $('#sheet').close(); render(); if (link) setTimeout(offerLink); });
+
+// ---------- Add-by-link ----------
+// #add=<base64url JSON [[list, name, due], ...]> offers items to add once unlocked. The part after # never reaches the server.
+let pending = null;
+function takeLink() {
+  const m = location.hash.match(/^#add=([\w-]+)$/); if (!m) return false;
+  history.replaceState(null, '', '/');
+  try {
+    const rows = JSON.parse(new TextDecoder().decode(unb64(m[1].replace(/-/g, '+').replace(/_/g, '/'))));
+    const ok = Array.isArray(rows) && rows.length > 0 && rows.length <= 50 && rows.every(r => Array.isArray(r) && Object.hasOwn(LISTS, r[0]) && typeof r[1] === 'string' && r[1].trim() && r[1].length <= 200 && (r[2] === '' ? r[0] !== 'followup' : /^\d{4}-\d\d-\d\d$/.test(r[2]) && !isNaN(new Date(r[2] + 'T12:00'))));
+    if (ok) pending = rows; else toast('That link isn’t valid.');
+  } catch { toast('That link isn’t valid.'); }
+  return true;
+}
+function offerLink() {
+  if (!pending || !state) return;
+  const has = ([k, name, due]) => all(k).some(i => i[LISTS[k].name] === name && (i.due || '') === due);
+  const rows = pending.filter(r => !has(r)), n = rows.length; pending = null;
+  if (!n) return toast('Those are already in your logbook.');
+  sheet(`Add ${n === 1 ? 'this item' : `these ${n} items`}?`, h('div', { class: 'list0' }, rows.map(([k, name, due]) => h('div', { class: 'row' }, h('div', { class: 'main' }, h('b', {}, name), h('span', { class: 'sub' }, LISTS[k].title + ', ' + (due ? 'due ' + au(due) : 'no date set')))))),
+    h('button', { class: 'btn', onclick: () => {
+      $('#sheet').close(); const u = Date.now();
+      rows.forEach(([k, name, due], x) => { state.items[uid()] = { k, done: '', [LISTS[k].name]: name, due, u: u + x }; });
+      dirty = true; setSync('saving'); push(); render(); toast(plural(n, 'item') + ' added');
+    } }, 'Add ' + (n === 1 ? 'it' : 'all ' + n)), h('button', { class: 'btn quiet', onclick: () => $('#sheet').close() }, 'Don’t add'));
+}
 
 // ---------- Settings ----------
 function settings() {
@@ -514,6 +540,7 @@ async function gate(msg) {
   wrap('Lara’s Logbook', msg || (bio ? 'Unlock to continue.' : 'Enter your password to unlock.'), form);
 }
 (async () => {
+  takeLink();
   await bioInit();
   const s = await kget('session'), last = +pref('seen') || 0;
   if (s?.key && Date.now() - last < s.lock * 60000) {
