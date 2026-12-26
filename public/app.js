@@ -436,7 +436,8 @@ function list(kind) {
   const c = LISTS[kind], todo = open_(kind), done = all(kind).filter(i => i.done).sort((a, b) => b.done.localeCompare(a.done));
   return [top(c.title, '/', todo.length + ' open'),
     kind === 'assessments' && state.items.settings.check && h('div', { class: 'note' }, 'Draft list from RANZCOG’s 2027 page, assuming a full-time start on 1 February 2027. Check it against your requirement summary on the training platform, and set the missing dates.', h('button', { onclick: () => { const s = state.items.settings; change('settings', { ...s, check: false }); } }, 'I’ve checked these')),
-    h('button', { class: 'btn quiet', onclick: () => edit(kind) }, icon('plus'), 'Add ' + c.one), h('p', {}, '\u00a0'),
+    h('button', { class: 'btn quiet', onclick: () => edit(kind) }, icon('plus'), 'Add ' + c.one),
+    kind === 'followup' ? h('p', {}, '\u00a0') : h('button', { class: 'plain', onclick: () => pasteSheet(kind) }, 'Paste a list'),
     todo.length ? h('div', { class: 'panel list' }, todo.map(i => row(kind, i))) : h('p', { class: 'muted center' }, done.length ? 'All done.' : c.empty),
     done.length && h('details', {}, h('summary', {}, `Done (${done.length})`), h('div', { class: 'panel list' }, done.map(i => row(kind, i))))].filter(Boolean);
 }
@@ -473,13 +474,37 @@ function takeLink() {
   } catch { toast('That link isn’t valid.'); }
   return true;
 }
+// Pasted text: one item per line, ending in a date (DD/MM/YYYY) or with no date.
+function readLines(kind, text) {
+  const link = text.match(/#add=([\w-]+)/);
+  if (link) try { const x = JSON.parse(new TextDecoder().decode(unb64(link[1].replace(/-/g, '+').replace(/_/g, '/')))); return okRows(x) ? { rows: x } : { bad: 'that link' }; } catch { return { bad: 'that link' }; }
+  const rows = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim(); if (!line) continue;
+    const m = line.match(/^(.*?)[\s,;:|–—-]*\b(\d{1,2})\/(\d{1,2})\/(\d{4})$/), name = (m ? m[1] : line).trim(), due = m ? `${m[4]}-${pad(m[3])}-${pad(m[2])}` : '';
+    const d = new Date(due + 'T12:00');
+    if (!name || name.length > 200 || due && (isNaN(d) || iso(d) !== due)) return { bad: `“${line.slice(0, 60)}”` };
+    rows.push([kind, name, due]);
+  }
+  return rows.length > 50 ? { bad: 'more than 50 lines at once' } : { rows };
+}
+function pasteSheet(kind) {
+  const form = h('form', { onsubmit: e => {
+    e.preventDefault(); const { rows, bad } = readLines(kind, form.querySelector('textarea').value), err = form.querySelector('.err');
+    if (bad) { err.textContent = `Couldn’t read ${bad}. Check it and try again.`; return; }
+    if (!rows.length) { err.textContent = 'Paste at least one line.'; return; }
+    waitMem = JSON.stringify(rows); pref('add', waitMem); offerLink();
+  } }, h('label', { for: 'pl' }, 'One per line, with the date at the end'), h('textarea', { id: 'pl', rows: 6, placeholder: 'Renew registration, 30/09/2027', autocomplete: 'off' }),
+  h('p', { class: 'err', role: 'alert' }), h('button', { class: 'btn' }, 'Check the list'));
+  form.noValidate = true; sheet('Paste a list', form);
+}
 // Links can open in a separate browser window, so say plainly when it is safe to close it.
 async function saveSheet(title, page) {
   const g = gen;
   sheet('Saving…', h('p', { class: 'muted' }, 'Keep this open for a moment.'));
   const ok = await settled();
   if (g !== gen || !$('#sheet').open) return;
-  sheet(ok ? title : 'Not saved online yet', h('p', { role: 'status' }, ok ? 'Saved online. You can close this window and open the app from your Home Screen.' : 'Check your connection and keep this window open, or it won’t reach your other devices.'),
+  sheet(ok ? title : 'Not saved online yet', h('p', { role: 'status' }, ok ? 'Saved online.' + (matchMedia('(display-mode: standalone)').matches || navigator.standalone ? '' : ' If this is a pop-up window, you can close it and go back to the app.') : 'Check your connection and keep this window open, or it won’t reach your other devices.'),
     ok ? h('button', { class: 'btn', onclick: () => { $('#sheet').close(); if (page) go('/' + page); } }, 'Done') : h('button', { class: 'btn', onclick: () => saveSheet(title, page) }, 'Try again'));
 }
 function offerLink() {

@@ -1,1 +1,1 @@
-{"name":"Lara's Logbook","short_name":"Logbook","start_url":"/","display":"standalone","background_color":"#fbf8f5","theme_color":"#fbf8f5","icons":[{"src":"/icon.png","sizes":"512x512","type":"image/png"}]}
+{"name": "Lara's Logbook", "short_name": "Logbook", "start_url": "/", "display": "standalone", "background_color": "#fbf8f5", "theme_color": "#fbf8f5", "icons": [{"src": "/icon.png", "sizes": "512x512", "type": "image/png"}], "id": "/", "scope": "/", "launch_handler": {"client_mode": "navigate-existing"}, "handle_links": "preferred"}
