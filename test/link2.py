@@ -17,5 +17,5 @@ with sync_playwright() as p:
     n=c.new_page(); n.goto(U+L); n.wait_for_selector('#pw'); T('Unlock to add 4 items' in n.inner_text('body'),'lock screen says so'); n.close(); g.reload(); g.wait_for_selector('#pw'); g.fill('#pw',P); g.click('.btn.pw'); g.wait_for_selector('.tiles'); T(offered(g),'link opened in browser, then app opened from its icon')
     g.keyboard.press('Escape'); g.wait_for_timeout(200); T('4 items waiting' in g.inner_text('main'),'dismissed by accident: still on home'); g.screenshot(path='test/w.png'); g.click('text=Review and add')
     if True:
-        g.click('text=Add all 4'); g.wait_for_timeout(500); g.wait_for_timeout(100); T('4 open' in g.inner_text('.top'),'lands on Tasks'); g.goto('about:blank'); g.goto(U); g.wait_for_selector('.tiles'); T('4 open' in g.inner_text('.tiles') and not offered(g),'added once, not offered again')
+        g.click('text=Add all 4'); g.wait_for_selector('text=Saved online'); T('4 items added' in g.inner_text('#sheet'),'says saved'); g.screenshot(path='test/saved.png'); g.click('text=Done'); g.wait_for_timeout(200); T('4 open' in g.inner_text('.top'),'lands on Tasks'); g.goto('about:blank'); g.goto(U); g.wait_for_selector('.tiles'); T('4 open' in g.inner_text('.tiles') and not offered(g),'added once, not offered again')
     b.close()

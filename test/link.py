@@ -11,8 +11,8 @@ with sync_playwright() as p:
     g.click('[aria-label=Settings]'); g.click('text=Lock now'); g.wait_for_selector('#pw')
     g.goto('about:blank'); g.goto(U+enc(R)); g.wait_for_selector('#pw'); T('add=' not in g.url,'link cleared from address'); T('Sample task' not in g.content(),'nothing before unlock')
     g.fill('#pw',P); g.click('.btn.pw'); g.wait_for_selector('#sheet[open] .btn'); t=g.inner_text('#sheet'); T(all(x in t for x in['15/04/2027','15/07/2027','15/10/2027','15/01/2028']),'offers four'); g.wait_for_timeout(200); g.screenshot(path='test/link.png')
-    g.click('text=Add all 4'); g.wait_for_timeout(500); g.evaluate("location.hash='/tasks'"); g.wait_for_timeout(200); T('4 open' in g.inner_text('main'),'added'); g.screenshot(path='test/link2.png')
-    g.evaluate("h=>location.hash=h",enc(R)); g.wait_for_timeout(400); T('already' in g.inner_text('#toast'),'no duplicates')
+    g.click('text=Add all 4'); g.wait_for_selector('text=Saved online'); g.click('#sheet .btn'); g.evaluate("location.hash='/tasks'"); g.wait_for_timeout(200); T('4 open' in g.inner_text('main'),'added'); g.screenshot(path='test/link2.png')
+    g.evaluate("h=>location.hash=h",enc(R)); g.wait_for_timeout(400); T('Already' in g.inner_text('#sheet'),'no duplicates'); g.click('#sheet .btn')
     g.reload(); g.wait_for_selector('.tiles'); T('4 open' in g.inner_text('.tiles'),'saved')
     for bad in([['log','x','']],[['followup','x','2027-01-01']],[['tasks','x','soon']],[['constructor','x','']],{'a':1}):
         g.evaluate("h=>location.hash=h",enc(bad)); g.wait_for_timeout(200); T('valid' in g.inner_text('#toast') and not g.evaluate("document.querySelector('#sheet').open"),'bad link refused')

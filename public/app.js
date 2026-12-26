@@ -195,9 +195,9 @@ function freshState() {
   return { items };
 }
 async function api(method, { token, body, setup } = {}) {
-  const c = new AbortController(), t = setTimeout(() => c.abort(), 20000);
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 20000), text = body && JSON.stringify(body);
   try {
-    const r = await fetch('/api/vault', { method, signal: c.signal, cache: 'no-store', headers: { ...(token && { Authorization: 'Bearer ' + token }), ...(setup && { 'X-Setup-Code': setup }), ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) });
+    const r = await fetch('/api/vault', { method, keepalive: !!text && text.length < 60000, signal: c.signal, cache: 'no-store', headers: { ...(token && { Authorization: 'Bearer ' + token }), ...(setup && { 'X-Setup-Code': setup }), ...(body && { 'Content-Type': 'application/json' }) }, body: text });
     return { status: r.status, ...(await r.json().catch(() => ({}))) };
   } catch { return { status: 0 }; } finally { clearTimeout(t); }
 }
@@ -240,13 +240,40 @@ async function pull() {
   }
   return 'ok';
 }
-async function refresh() {
-  if (!ses || !state || busy) return;
-  const before = JSON.stringify(state), p = await pull();
-  if (p === 'locked') return;
+// Pulls in changes from other devices, and from other windows on this phone that closed before finishing their save.
+let checking = false;
+async function refresh(tries = 0) {
+  tries = +tries || 0; // also used as an event listener
+  if (!ses || !state || busy || checking) return;
+  checking = true;
+  const g = gen, before = JSON.stringify(state); let p;
+  try {
+    p = await pull();
+    if (p === 'locked' || g !== gen) return;
+    const l = await kget('vault');
+    if (g !== gen) return;
+    if (l?.dirty && l.salt === ses.salt) try {
+      const m = merge(state, await unseal(ses.key, l.data));
+      if (g !== gen) return;
+      if (Object.keys(m.items).some(id => m.items[id].u !== state.items[id]?.u)) { state = merge(m, state); dirty = true; }
+    } catch { /* unreadable copy */ }
+  } finally { checking = false; }
   if (dirty) push(); else setSync(p === 'ok' ? 'ok' : 'off');
   if (p === 'ok' && !dirty) keepLocal();
   if (JSON.stringify(state) !== before && !$('#sheet').open && !document.activeElement?.closest('form')) render();
+  if (p !== 'ok' && tries < 4 && document.visibilityState === 'visible') setTimeout(refresh, 1200 * (tries + 1), tries + 1);
+}
+// Waits until everything on this device is saved online.
+async function settled() {
+  const g = gen;
+  for (let n = 0; n < 3 && g === gen; n++) {
+    if (busy) await busy;
+    if (g !== gen) return false;
+    if (!dirty) return true;
+    await push();
+    if (dirty && n < 2) await new Promise(r => setTimeout(r, 1200));
+  }
+  return g === gen && !dirty;
 }
 
 // ---------- Locking ----------
@@ -263,7 +290,8 @@ async function lock(msg, noSave) {
 }
 setInterval(() => { if (state && expired()) lock('Locked after a period of inactivity.'); }, 10000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state) expired() ? lock('Locked after a period of inactivity.') : refresh(); });
-addEventListener('online', refresh);
+['online', 'focus', 'pageshow'].forEach(e => addEventListener(e, () => refresh()));
+setInterval(() => { if (state && document.visibilityState === 'visible') refresh(); }, 60000);
 
 async function open(s, remote) {
   const local = await kget('vault');
@@ -418,7 +446,7 @@ function render() {
   const [, p, id] = location.hash.slice(1).split('/'), wasOpen = $('details')?.open;
   const page = !p ? home() : p === 'logbook' ? (id ? logType(id) : logbook()) : LISTS[p] ? list(p) : home();
   const draft = lastPage === location.hash && $('#app form') ? [...$('#app form').elements].map(e => e.value) : null;
-  $('#app').replaceChildren(...page.filter(Boolean));
+  $('#app').replaceChildren(...page.filter(Boolean), ...(p ? [syncLine()] : []));
   if (draft && id) [...$('#app form')?.elements || []].forEach((e, n) => { if (e.name && draft[n]) e.value = draft[n]; });
   if (wasOpen && $('details')) $('details').open = true;
   if (lastPage !== location.hash) scrollTo(0, 0);
@@ -445,16 +473,25 @@ function takeLink() {
   } catch { toast('That link isn’t valid.'); }
   return true;
 }
+// Links can open in a separate browser window, so say plainly when it is safe to close it.
+async function saveSheet(title, page) {
+  const g = gen;
+  sheet('Saving…', h('p', { class: 'muted' }, 'Keep this open for a moment.'));
+  const ok = await settled();
+  if (g !== gen || !$('#sheet').open) return;
+  sheet(ok ? title : 'Not saved online yet', h('p', { role: 'status' }, ok ? 'Saved online. You can close this window and open the app from your Home Screen.' : 'Check your connection and keep this window open, or it won’t reach your other devices.'),
+    ok ? h('button', { class: 'btn', onclick: () => { $('#sheet').close(); if (page) go('/' + page); } }, 'Done') : h('button', { class: 'btn', onclick: () => saveSheet(title, page) }, 'Try again'));
+}
 function offerLink() {
   if (!state || !waiting().length) return;
   const rows = toAdd(), n = rows.length;
-  if (!n) { dropWaiting(); render(); return toast('Those are already in your logbook.'); }
+  if (!n) { dropWaiting(); render(); return saveSheet('Already in your logbook'); }
   sheet(`Add ${n === 1 ? 'this item' : `these ${n} items`}?`, h('div', {}, rows.map(([k, name, due]) => h('div', { class: 'row' }, h('div', { class: 'main' }, h('b', {}, name), h('span', { class: 'sub' }, LISTS[k].title + ', ' + (due ? 'due ' + au(due) : 'no date set')))))),
     h('button', { class: 'btn', onclick: () => {
       const u = Date.now(), list = toAdd();
       list.forEach(([k, name, due], x) => { state.items[uid()] = { k, done: '', [LISTS[k].name]: name, due, u: u + x }; });
-      dropWaiting(); $('#sheet').close(); dirty = true; setSync('saving'); push();
-      if (list.every(r => r[0] === list[0][0])) go('/' + list[0][0]); render(); toast(plural(list.length, 'item') + ' added');
+      dirty = true; setSync('saving'); push(); dropWaiting(); render();
+      saveSheet(plural(list.length, 'item') + ' added', list[0]?.[0]);
     } }, 'Add ' + (n === 1 ? 'it' : 'all ' + n)), h('button', { class: 'btn quiet', onclick: () => { dropWaiting(); $('#sheet').close(); render(); } }, 'Don’t add'));
 }
 
