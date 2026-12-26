@@ -363,8 +363,9 @@ function home() {
   const group = (b, title) => { const r = rem.filter(([, i]) => bucket(i.due) === b); return r.length ? [h('h3', { class: b === 'late' ? 'late' : null }, title), h('div', {}, r.map(([k, i]) => row(k, i, true)))] : []; };
   const month = new Date().toLocaleDateString('en-AU', { month: 'long' });
   const tile = (p, ic, t, sub) => h('button', { class: 'tile', onclick: () => go('/' + p) }, icon(ic), h('div', {}, h('b', {}, t), h('span', {}, sub)));
+  const waits = toAdd().length;
   const offer = bioOk && !bio && !pref('bioNo') && h('div', { class: 'note' }, 'Unlock with ' + BIO + ' instead of typing your password.', h('div', { class: 'two' }, h('button', { onclick: bioSheet }, 'Turn on'), h('button', { onclick: () => { pref('bioNo', 1); render(); } }, 'Not now')));
-  return [top('Lara’s Logbook', null, new Date().toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })), offer,
+  return [top('Lara’s Logbook', null, new Date().toLocaleDateString('en-AU', { weekday: 'long', day: 'numeric', month: 'long' })), waits > 0 && h('div', { class: 'note' }, plural(waits, 'item') + ' waiting to be added.', h('button', { onclick: offerLink }, 'Review and add')), offer,
     h('section', { class: 'panel remind' }, h('h2', {}, 'Upcoming reminders'), rem.length ? [...group('late', 'Overdue'), ...group('month', 'Due in ' + month), ...group('week', 'In the next 7 days')] : h('p', { class: 'muted' }, `Nothing due in ${month} or the next 7 days.`)),
     h('nav', { class: 'tiles', 'aria-label': 'Menu' }, tile('logbook', 'book', 'Logbook', plural(all('log').length, 'case')),
       ...Object.entries(LISTS).map(([k, c]) => tile(k, c.icon, c.title, open_(k).length + ' open'))), syncLine()];
@@ -423,32 +424,38 @@ function render() {
   if (lastPage !== location.hash) scrollTo(0, 0);
   lastPage = location.hash;
 }
-addEventListener('hashchange', () => { const link = takeLink(); $('#sheet').close(); render(); if (link) setTimeout(offerLink); });
+addEventListener('hashchange', () => { const link = takeLink(); $('#sheet').close(); render(); if (link) state ? setTimeout(offerLink) : gate(); });
 
 // ---------- Add-by-link ----------
 // #add=<base64url JSON [[list, name, due], ...]> offers items to add once unlocked. The part after # never reaches the server.
-let pending = null;
+// The list is kept on this device until it is added or declined, so a reload or an app switch can't lose it.
+const DAY = /^\d{4}-\d\d-\d\d$/;
+const okRows = rows => Array.isArray(rows) && rows.length > 0 && rows.length <= 50 && rows.every(r => Array.isArray(r) && Object.hasOwn(LISTS, r[0]) && r[0] !== 'followup' && typeof r[1] === 'string' && r[1].trim() && r[1].length <= 200 && (r[2] === '' || DAY.test(r[2]) && !isNaN(new Date(r[2] + 'T12:00'))));
+const dropWaiting = () => { try { localStorage.removeItem('add'); } catch { /* ignore */ } waitMem = null; };
+let waitMem = null;
+function waiting() { try { const r = JSON.parse(pref('add') || waitMem || 'null'); return okRows(r) ? r : []; } catch { return []; } }
+const toAdd = () => waiting().filter(([k, name, due]) => !all(k).some(i => i[LISTS[k].name] === name && (i.due || '') === due));
 function takeLink() {
   const m = location.hash.match(/^#add=([\w-]+)$/); if (!m) return false;
   history.replaceState(null, '', '/');
   try {
     const rows = JSON.parse(new TextDecoder().decode(unb64(m[1].replace(/-/g, '+').replace(/_/g, '/'))));
-    const ok = Array.isArray(rows) && rows.length > 0 && rows.length <= 50 && rows.every(r => Array.isArray(r) && Object.hasOwn(LISTS, r[0]) && r[0] !== 'followup' && typeof r[1] === 'string' && r[1].trim() && r[1].length <= 200 && (r[2] === '' || /^\d{4}-\d\d-\d\d$/.test(r[2]) && !isNaN(new Date(r[2] + 'T12:00'))));
-    if (ok) pending = rows; else toast('That link isn’t valid.');
+    if (!okRows(rows)) throw 0;
+    waitMem = JSON.stringify(rows); pref('add', waitMem);
   } catch { toast('That link isn’t valid.'); }
   return true;
 }
 function offerLink() {
-  if (!pending || !state) return;
-  const has = ([k, name, due]) => all(k).some(i => i[LISTS[k].name] === name && (i.due || '') === due);
-  const rows = pending.filter(r => !has(r)), n = rows.length; pending = null;
-  if (!n) return toast('Those are already in your logbook.');
-  sheet(`Add ${n === 1 ? 'this item' : `these ${n} items`}?`, h('div', { class: 'list0' }, rows.map(([k, name, due]) => h('div', { class: 'row' }, h('div', { class: 'main' }, h('b', {}, name), h('span', { class: 'sub' }, LISTS[k].title + ', ' + (due ? 'due ' + au(due) : 'no date set')))))),
+  if (!state || !waiting().length) return;
+  const rows = toAdd(), n = rows.length;
+  if (!n) { dropWaiting(); render(); return toast('Those are already in your logbook.'); }
+  sheet(`Add ${n === 1 ? 'this item' : `these ${n} items`}?`, h('div', {}, rows.map(([k, name, due]) => h('div', { class: 'row' }, h('div', { class: 'main' }, h('b', {}, name), h('span', { class: 'sub' }, LISTS[k].title + ', ' + (due ? 'due ' + au(due) : 'no date set')))))),
     h('button', { class: 'btn', onclick: () => {
-      $('#sheet').close(); const u = Date.now();
-      rows.forEach(([k, name, due], x) => { state.items[uid()] = { k, done: '', [LISTS[k].name]: name, due, u: u + x }; });
-      dirty = true; setSync('saving'); push(); render(); toast(plural(n, 'item') + ' added');
-    } }, 'Add ' + (n === 1 ? 'it' : 'all ' + n)), h('button', { class: 'btn quiet', onclick: () => $('#sheet').close() }, 'Don’t add'));
+      const u = Date.now(), list = toAdd();
+      list.forEach(([k, name, due], x) => { state.items[uid()] = { k, done: '', [LISTS[k].name]: name, due, u: u + x }; });
+      dropWaiting(); $('#sheet').close(); dirty = true; setSync('saving'); push();
+      if (list.every(r => r[0] === list[0][0])) go('/' + list[0][0]); render(); toast(plural(list.length, 'item') + ' added');
+    } }, 'Add ' + (n === 1 ? 'it' : 'all ' + n)), h('button', { class: 'btn quiet', onclick: () => { dropWaiting(); $('#sheet').close(); render(); } }, 'Don’t add'));
 }
 
 // ---------- Settings ----------
@@ -551,7 +558,7 @@ async function gate(msg) {
     btn.disabled = false; btn.textContent = 'Unlock'; pw.select();
   } }, h('input', { type: 'text', name: 'username', autocomplete: 'username', value: 'lara', hidden: true }), h('label', { for: 'pw' }, 'Password'), h('input', { id: 'pw', type: 'password', autocomplete: 'current-password' }), h('p', { class: 'err', role: 'alert' }), h('button', { class: 'btn pw' + (bio ? ' quiet' : '') }, 'Unlock'));
   if (bioBtn) form.prepend(bioBtn);
-  wrap('Lara’s Logbook', msg || (bio ? 'Unlock to continue.' : 'Enter your password to unlock.'), form);
+  wrap('Lara’s Logbook', msg || (waiting().length ? `Unlock to add ${plural(waiting().length, 'item')} to your logbook.` : bio ? 'Unlock to continue.' : 'Enter your password to unlock.'), form);
 }
 (async () => {
   takeLink();
